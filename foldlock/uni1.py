@@ -133,11 +133,11 @@ def unfold_uni1_payload(meta: dict, payload: bytes, max_output_bytes: int | None
     strat = meta["strategy_id"]
     latin = bool(meta.get("flags", 0) & FLAG_LATIN)
     if strat == STRAT_SIR:
-        text = decode_sir(payload, latin=latin)
+        text = decode_sir(payload, latin=latin, max_output_bytes=limit)
     elif strat == STRAT_TETH_PEER:
-        text = decode_sir(payload, latin=latin)
+        text = decode_sir(payload, latin=latin, max_output_bytes=limit)
     elif strat == STRAT_BODYX:
-        text = decode_bodyx(payload)
+        text = decode_bodyx(payload, max_output_bytes=limit)
     elif strat == STRAT_TETH:
         return expand(payload, max_output_bytes=limit)
     elif strat == STRAT_PASS:

@@ -289,7 +289,10 @@ def _read_counted_table(body: bytes, pos: int) -> tuple[list[str], int]:
     return items, pos
 
 
-def decode_sir(payload: bytes, *, latin: bool = False) -> str:
+def decode_sir(payload: bytes, *, latin: bool = False, max_output_bytes: int | None = None) -> str:
+    from foldlock.bytefold import _check_limit
+
+    limit = _check_limit(max_output_bytes)
     peer, abbrev, latin_p = _bound_packs(latin=latin)
     local_words, pos = _read_counted_table(payload, 0)
     local_nums, pos = _read_counted_table(payload, pos)
@@ -303,6 +306,8 @@ def decode_sir(payload: bytes, *, latin: bool = False) -> str:
         b = payload[i]
         i += 1
         if b != ESC:
+            if len(raw_out) + 1 > limit:
+                raise ValueError("SIR output exceeds max_output_bytes")
             raw_out.append(b)
             continue
         if i >= n:
@@ -310,6 +315,8 @@ def decode_sir(payload: bytes, *, latin: bool = False) -> str:
         nxt = payload[i]
         i += 1
         if nxt == ESC:
+            if len(raw_out) + 1 > limit:
+                raise ValueError("SIR output exceeds max_output_bytes")
             raw_out.append(ESC)
             continue
         if nxt in {TAG_PEER, TAG_ABBREV, TAG_LOCAL, TAG_LATIN}:
@@ -344,7 +351,10 @@ def decode_sir(payload: bytes, *, latin: bool = False) -> str:
                 word = word + " "
             elif shape == SHAPE_BOTH:
                 word = " " + word + " "
-            raw_out.extend(word.encode("utf-8"))
+            encoded = word.encode("utf-8")
+            if len(raw_out) + len(encoded) > limit:
+                raise ValueError("SIR output exceeds max_output_bytes")
+            raw_out.extend(encoded)
             continue
         if nxt == TAG_NUM:
             if i >= n:
@@ -354,19 +364,28 @@ def decode_sir(payload: bytes, *, latin: bool = False) -> str:
             if kind == 0:
                 if i >= n:
                     raise ValueError("truncated u8 number")
-                raw_out.extend(str(payload[i]).encode("utf-8"))
+                encoded = str(payload[i]).encode("utf-8")
+                if len(raw_out) + len(encoded) > limit:
+                    raise ValueError("SIR output exceeds max_output_bytes")
+                raw_out.extend(encoded)
                 i += 1
             elif kind == 1:
                 if i + 4 > n:
                     raise ValueError("truncated u32 number")
                 (val,) = struct.unpack_from("<I", payload, i)
-                raw_out.extend(str(val).encode("utf-8"))
+                encoded = str(val).encode("utf-8")
+                if len(raw_out) + len(encoded) > limit:
+                    raise ValueError("SIR output exceeds max_output_bytes")
+                raw_out.extend(encoded)
                 i += 4
             elif kind == 2:
                 if i + 8 > n:
                     raise ValueError("truncated u64 number")
                 (val,) = struct.unpack_from("<Q", payload, i)
-                raw_out.extend(str(val).encode("utf-8"))
+                encoded = str(val).encode("utf-8")
+                if len(raw_out) + len(encoded) > limit:
+                    raise ValueError("SIR output exceeds max_output_bytes")
+                raw_out.extend(encoded)
                 i += 8
             else:
                 raise ValueError(f"bad number kind {kind}")
@@ -389,7 +408,10 @@ def decode_sir(payload: bytes, *, latin: bool = False) -> str:
             word = word + " "
         elif shape == SHAPE_BOTH:
             word = " " + word + " "
-        raw_out.extend(word.encode("utf-8"))
+        encoded = word.encode("utf-8")
+        if len(raw_out) + len(encoded) > limit:
+            raise ValueError("SIR output exceeds max_output_bytes")
+        raw_out.extend(encoded)
     return raw_out.decode("utf-8")
 
 
@@ -435,14 +457,18 @@ def encode_bodyx(text: str) -> tuple[bytes, dict]:
     return bytes(out), stats
 
 
-def decode_bodyx(payload: bytes) -> str:
+def decode_bodyx(payload: bytes, max_output_bytes: int | None = None) -> str:
+    from foldlock.bytefold import _check_limit
     from foldlock.engine import expand
+
+    limit = _check_limit(max_output_bytes)
 
     if len(payload) < 2:
         raise ValueError("truncated bodyx header")
     (count,) = struct.unpack_from("<H", payload, 0)
     pos = 2
     chunks: list[str] = []
+    total = 0
     for _ in range(count):
         if pos + 5 > len(payload):
             raise ValueError("truncated bodyx part")
@@ -452,12 +478,20 @@ def decode_bodyx(payload: bytes) -> str:
         if len(chunk) != ln:
             raise ValueError("truncated bodyx body")
         pos += ln
+        # AUD-088 review: bound each chunk by the remaining output budget before decoding it.
+        remaining = limit - total
         if kind == 1:
-            chunks.append(expand(chunk))
+            piece = expand(chunk, max_output_bytes=remaining)
         elif kind == 0:
-            chunks.append(chunk.decode("utf-8"))
+            if len(chunk) > remaining:
+                raise ValueError("BODYX output exceeds max_output_bytes")
+            piece = chunk.decode("utf-8")
         else:
             raise ValueError(f"bad bodyx kind {kind}")
+        total += len(piece.encode("utf-8"))
+        if total > limit:
+            raise ValueError("BODYX output exceeds max_output_bytes")
+        chunks.append(piece)
     if pos != len(payload):
         raise ValueError("bodyx trailing bytes")
     return "".join(chunks)
