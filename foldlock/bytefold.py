@@ -120,8 +120,25 @@ def encode_byte(raw: bytes) -> tuple[bytes, dict]:
     return bytes(out), stats
 
 
-def decode_byte(payload: bytes) -> bytes:
-    """Restore the original bytes. Raises ValueError if the payload is truncated."""
+MAX_UNFOLD_BYTES = 64 * 1024 * 1024
+
+
+def _check_limit(max_output_bytes: int | None) -> int:
+    if max_output_bytes is None:
+        return MAX_UNFOLD_BYTES
+    if isinstance(max_output_bytes, bool) or not isinstance(max_output_bytes, int) or max_output_bytes < 0:
+        raise ValueError("max_output_bytes must be a non-negative integer")
+    return max_output_bytes
+
+
+def decode_byte(payload: bytes, max_output_bytes: int | None = None) -> bytes:
+    """Restore the original bytes. Raises ValueError if the payload is truncated.
+
+    AUD-088: refuses to grow the output past max_output_bytes (default
+    MAX_UNFOLD_BYTES) before extending the buffer, so a small crafted payload
+    cannot expand into an unbounded allocation.
+    """
+    limit = _check_limit(max_output_bytes)
     out = bytearray()
     i = 0
     n = len(payload)
@@ -129,6 +146,8 @@ def decode_byte(payload: bytes) -> bytes:
         byte = payload[i]
         i += 1
         if byte != ESC:
+            if len(out) + 1 > limit:
+                raise ValueError("byte-tether output exceeds max_output_bytes")
             out.append(byte)
             continue
         if i >= n:
@@ -136,6 +155,8 @@ def decode_byte(payload: bytes) -> bytes:
         tag = payload[i]
         i += 1
         if tag == ESC:
+            if len(out) + 1 > limit:
+                raise ValueError("byte-tether output exceeds max_output_bytes")
             out.append(ESC)
             continue
         if tag == TAG_RUN:
@@ -144,6 +165,8 @@ def decode_byte(payload: bytes) -> bytes:
             count = payload[i] + MIN_RUN
             lit = payload[i + 1]
             i += 2
+            if len(out) + count > limit:
+                raise ValueError("byte-tether run exceeds max_output_bytes")
             out.extend((lit,) * count)
             continue
         if tag == TAG_REF:
@@ -154,6 +177,8 @@ def decode_byte(payload: bytes) -> bytes:
             i += 3
             if dist <= 0 or dist > len(out) or length <= 0:
                 raise ValueError("bad byte-tether reference")
+            if len(out) + length > limit:
+                raise ValueError("byte-tether reference exceeds max_output_bytes")
             for _ in range(length):
                 out.append(out[-dist])
             continue

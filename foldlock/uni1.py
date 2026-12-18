@@ -125,22 +125,28 @@ def read_uni1(blob: bytes) -> tuple[dict, bytes]:
     }, payload
 
 
-def unfold_uni1_payload(meta: dict, payload: bytes) -> str:
+def unfold_uni1_payload(meta: dict, payload: bytes, max_output_bytes: int | None = None) -> str:
+    from foldlock.bytefold import _check_limit
     from foldlock.sir import decode_bodyx, decode_sir
 
+    limit = _check_limit(max_output_bytes)
     strat = meta["strategy_id"]
     latin = bool(meta.get("flags", 0) & FLAG_LATIN)
     if strat == STRAT_SIR:
-        return decode_sir(payload, latin=latin)
-    if strat == STRAT_TETH_PEER:
-        return decode_sir(payload, latin=latin)
-    if strat == STRAT_BODYX:
-        return decode_bodyx(payload)
-    if strat == STRAT_TETH:
-        return expand(payload)
-    if strat == STRAT_PASS:
-        return payload.decode("utf-8")
-    raise ValueError(f"unsupported UNI1 strategy {strat}")
+        text = decode_sir(payload, latin=latin, max_output_bytes=limit)
+    elif strat == STRAT_TETH_PEER:
+        text = decode_sir(payload, latin=latin, max_output_bytes=limit)
+    elif strat == STRAT_BODYX:
+        text = decode_bodyx(payload, max_output_bytes=limit)
+    elif strat == STRAT_TETH:
+        return expand(payload, max_output_bytes=limit)
+    elif strat == STRAT_PASS:
+        text = payload.decode("utf-8")
+    else:
+        raise ValueError(f"unsupported UNI1 strategy {strat}")
+    if len(text.encode("utf-8")) > limit:
+        raise ValueError("UNI1 output exceeds max_output_bytes")
+    return text
 
 
 def maybe_zstd_size(raw: bytes) -> int | None:

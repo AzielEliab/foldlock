@@ -276,7 +276,10 @@ def suppress(text: str) -> tuple[bytes, dict]:
     return bytes(out), stats
 
 
-def expand(body: bytes) -> str:
+def expand(body: bytes, max_output_bytes: int | None = None) -> str:
+    from foldlock.bytefold import _check_limit
+
+    limit = _check_limit(max_output_bytes)
     raw_out = bytearray()
     i = 0
     n = len(body)
@@ -284,6 +287,8 @@ def expand(body: bytes) -> str:
         b = body[i]
         i += 1
         if b != ESC:
+            if len(raw_out) + 1 > limit:
+                raise ValueError("tether output exceeds max_output_bytes")
             raw_out.append(b)
             continue
         if i >= n:
@@ -291,6 +296,8 @@ def expand(body: bytes) -> str:
         nxt = body[i]
         i += 1
         if nxt == ESC:
+            if len(raw_out) + 1 > limit:
+                raise ValueError("tether output exceeds max_output_bytes")
             raw_out.append(ESC)
             continue
         if i >= n:
@@ -311,7 +318,10 @@ def expand(body: bytes) -> str:
             word = word + " "
         elif shape == SHAPE_BOTH:
             word = " " + word + " "
-        raw_out.extend(word.encode("utf-8"))
+        encoded = word.encode("utf-8")
+        if len(raw_out) + len(encoded) > limit:
+            raise ValueError("tether output exceeds max_output_bytes")
+        raw_out.extend(encoded)
     return raw_out.decode("utf-8")
 
 
@@ -425,12 +435,24 @@ def _verified_restore(raw: bytes, method: str, extra: dict | None = None) -> dic
     return meta
 
 
+def _unfold_limit(meta: dict) -> int:
+    """AUD-088: output cap = min(declared orig_size, MAX_UNFOLD_BYTES). Rejects bad orig_size."""
+    from foldlock.bytefold import MAX_UNFOLD_BYTES
+
+    orig = meta.get("orig_size")
+    if isinstance(orig, bool) or not isinstance(orig, int) or orig < 0:
+        raise ValueError("invalid orig_size in container header")
+    if orig > MAX_UNFOLD_BYTES:
+        raise ValueError("orig_size exceeds MAX_UNFOLD_BYTES — unfold refused")
+    return orig
+
+
 def unfold_bytes(blob: bytes) -> tuple[bytes, dict]:
     if len(blob) >= 4 and blob[:4] == MAGIC_RETIRED:
         raise ValueError("FLD2 (zlib wrapper) is retired. Refold with FoldLock v0.8.")
     if len(blob) >= 4 and blob[:4] == MAGIC:
         meta, body = read_container(blob)
-        text = expand(body)
+        text = expand(body, max_output_bytes=_unfold_limit(meta))
         raw = text.encode("utf-8")
         if len(raw) != meta["orig_size"]:
             raise ValueError("orig_size mismatch after unfold — suppression restore failed")
@@ -447,10 +469,11 @@ def unfold_bytes(blob: bytes) -> tuple[bytes, dict]:
         from foldlock.uni1 import STRAT_BYTE, read_uni1, unfold_uni1_payload
 
         meta, payload = read_uni1(blob)
+        limit = _unfold_limit(meta)
         if meta.get("strategy_id") == STRAT_BYTE:
-            raw = decode_byte(payload)
+            raw = decode_byte(payload, max_output_bytes=limit)
         else:
-            text = unfold_uni1_payload(meta, payload)
+            text = unfold_uni1_payload(meta, payload, max_output_bytes=limit)
             raw = text.encode("utf-8")
         if len(raw) != meta["orig_size"]:
             raise ValueError("orig_size mismatch after unfold — suppression restore failed")
